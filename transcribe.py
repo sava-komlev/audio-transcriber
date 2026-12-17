@@ -37,27 +37,44 @@ def decode_audio(source, target, track):
     import wave
     if track < 0:
         raise ValueError('Audio track index must be nonnegative')
-    with av.open(str(source)) as container, wave.open(str(target), 'wb') as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(16000)
+    with av.open(str(source)) as container:
         if track >= len(container.streams.audio):
             raise ValueError(f'Requested audio track {track}; file has {len(container.streams.audio)} audio tracks')
-        resampler = None
-        previous_format = None
-        for frame in container.decode(container.streams.audio[track]):
-            signature = (frame.sample_rate, frame.format.name, frame.layout.name)
-            if signature != previous_format:
-                if resampler is not None:
-                    for out in resampler.resample(None):
-                        wav.writeframes(out.to_ndarray().astype('<i2', copy=False).tobytes())
-                resampler = av.AudioResampler(format='s16', layout='mono', rate=16000)
-                previous_format = signature
-            for out in resampler.resample(frame):
-                wav.writeframes(out.to_ndarray().astype('<i2', copy=False).tobytes())
-        if resampler is not None:
-            for out in resampler.resample(None):
-                wav.writeframes(out.to_ndarray().astype('<i2', copy=False).tobytes())
+        stream = container.streams.audio[track]
+        if sys.platform == 'darwin' and stream.codec_context.name == 'alac':
+            # Apple Voice Memos can end with an ALAC padding packet that FFmpeg
+            # rejects. Core Audio honors the file's valid-frame/padding table.
+            import subprocess
+            print('Decoding Apple Lossless with the macOS audio decoder...', file=sys.stderr)
+            with tempfile.TemporaryDirectory(prefix='local-transcriber-alac-') as td:
+                native_wav = Path(td) / 'decoded.wav'
+                subprocess.run([
+                    '/usr/bin/afconvert', '-f', 'WAVE', '-d', 'LEI16@16000',
+                    '-c', '1', '--read-track', str(track), str(source), str(native_wav),
+                ], check=True)
+                # afconvert writes WAVE_EXTENSIBLE, unsupported by Python 3.11's
+                # wave reader. Normalize its PCM output using the usual path.
+                decode_audio(native_wav, target, 0)
+            return
+        with wave.open(str(target), 'wb') as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            resampler = None
+            previous_format = None
+            for frame in container.decode(stream):
+                signature = (frame.sample_rate, frame.format.name, frame.layout.name)
+                if signature != previous_format:
+                    if resampler is not None:
+                        for out in resampler.resample(None):
+                            wav.writeframes(out.to_ndarray().astype('<i2', copy=False).tobytes())
+                    resampler = av.AudioResampler(format='s16', layout='mono', rate=16000)
+                    previous_format = signature
+                for out in resampler.resample(frame):
+                    wav.writeframes(out.to_ndarray().astype('<i2', copy=False).tobytes())
+            if resampler is not None:
+                for out in resampler.resample(None):
+                    wav.writeframes(out.to_ndarray().astype('<i2', copy=False).tobytes())
 
 
 def bounded_timestamps(start, end, duration):

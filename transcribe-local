@@ -1,0 +1,73 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+  cat <<'HELP'
+Usage: transcribe-local LANGUAGE INPUT_FILE
+
+Languages: en (English), ru (Russian), fr (French), auto (detect),
+           or another supported two-letter Whisper language code.
+
+Example: transcribe-local en "/path/to/recording.mkv"
+
+Uses the project's Conda environment and local large-v3-turbo model.
+Saves INPUT_BASENAME-LANGUAGE-timestamped.txt beside the input.
+Network access is blocked. Existing transcripts are never overwritten.
+HELP
+}
+
+fail() {
+  printf 'Error: %s\n' "$1" >&2
+  exit 1
+}
+
+if [[ $# -eq 1 && ( "$1" == '--help' || "$1" == '-h' ) ]]; then
+  usage
+  exit 0
+fi
+if [[ $# -ne 2 ]]; then
+  usage >&2
+  exit 2
+fi
+
+language="$1"
+case "$language" in
+  en|eng|english|English) language=en ;;
+  ru|rus|russian|Russian) language=ru ;;
+  fr|fra|fre|french|French) language=fr ;;
+  auto) ;;
+  *) [[ "$language" =~ ^[a-z]{2}$ ]] || fail 'Use a language code such as en, ru, fr, or auto.' ;;
+esac
+
+input="$2"
+[[ -f "$input" ]] || fail "Input file does not exist: $input"
+input_dir="$(cd -- "$(dirname -- "$input")" && pwd -P)"
+filename="$(basename -- "$input")"
+input="$input_dir/$filename"
+stem="${filename%.*}"
+[[ -n "$stem" ]] || stem="$filename"
+output="$input_dir/$stem-$language-timestamped.txt"
+[[ ! -e "$output" && ! -L "$output" ]] || fail "Transcript already exists: $output"
+
+project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+python="$project_dir/env/bin/python"
+model="$project_dir/models/large-v3-turbo"
+[[ -x "$python" ]] || fail "Project environment not found: $python"
+[[ -f "$project_dir/transcribe.py" ]] || fail 'transcribe.py is missing beside this launcher.'
+for name in model.bin config.json tokenizer.json; do
+  [[ -f "$model/$name" ]] || fail "Local model is incomplete: missing $name"
+done
+[[ -x /usr/bin/sandbox-exec ]] || fail 'macOS sandbox-exec is required to block network access.'
+
+export ORT_DISABLE_TELEMETRY=1
+export HF_HUB_OFFLINE=1
+export HF_HUB_DISABLE_TELEMETRY=1
+export DO_NOT_TRACK=1
+args=("$project_dir/transcribe.py" transcribe "$input" --model "$model" --timestamps --output "$output")
+if [[ "$language" != auto ]]; then
+  args+=(--language "$language")
+fi
+
+printf 'Output: %s\n' "$output"
+exec /usr/bin/sandbox-exec -p '(version 1) (allow default) (deny network*)' \
+  "$python" "${args[@]}"

@@ -12,3 +12,17 @@ transcripts/
 *.mkv
 accuracy/english/data/
 english-results/
+
+# Local credentials
+.env
+.env.*
+!.env.example
+
+# Additional audio formats
+*.m4a
+*.flac
+*.ogg
+*.aac
+
+# Transcripts using the timestamped naming convention
+*-timestamped.txt
